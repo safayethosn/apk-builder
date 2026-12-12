@@ -1,0 +1,7 @@
+name = "mrtopupbot2"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[[kv_namespaces]]
+binding = "ICONS"
+id = "25bda7cec01346b4bf895d943f3f0e97"
