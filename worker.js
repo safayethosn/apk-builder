@@ -64,6 +64,16 @@ const key = (uid) => "s:" + uid;
 const getState = async (env, uid) => JSON.parse((await env.ICONS.get(key(uid))) || "null");
 const putState = (env, uid, s) => env.ICONS.put(key(uid), JSON.stringify(s), { expirationTtl: 3600 });
 
+const ICON_ASK = "🖼️ এবার অ্যাপের আইকনের ছবি পাঠান (স্কয়ার হলে ভালো)।";
+const ICON_KB = { reply_markup: { inline_keyboard: [[{ text: "⏭️ স্কিপ (ডিফল্ট আইকন)", callback_data: "skip" }]] } };
+function cleanName(t) {
+  return String(t).replace(/[<>&"'`$\\\n\r]/g, "").trim().slice(0, 30);
+}
+function askName(say, what, name) {
+  return say(`✅ ${what}\n\n✏️ অ্যাপের নাম কী হবে? লিখে পাঠান (ফোনের হোম স্ক্রিনে এই নাম দেখাবে)।`, {
+    reply_markup: { inline_keyboard: [[{ text: `⏭️ "${name.slice(0, 25)}" নামই থাক`, callback_data: "keepname" }]] },
+  });
+}
 function slugOf(name) {
   let slug = name.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (!slug || /^[0-9]/.test(slug)) slug = "app" + slug;
@@ -129,31 +139,41 @@ async function onMessage(msg, env, origin) {
     return say(`❌ GitHub-এ কাজ শুরু করা গেল না (কোড ${status})।`);
   }
 
+  // অ্যাপের নাম লেখা
+  if (msg.text && !msg.text.startsWith("/")) {
+    const cur = await getState(env, uid);
+    if (cur && cur.step === "name") {
+      const nm = cleanName(msg.text);
+      if (!nm) return say("⚠️ নামটা ঠিক হয়নি। আবার লিখুন (সর্বোচ্চ ৩০ অক্ষর)।");
+      cur.name = nm;
+      cur.step = "icon";
+      await putState(env, uid, cur);
+      return say(`✅ অ্যাপের নাম: "${nm}"\n\n` + ICON_ASK, ICON_KB);
+    }
+  }
+
   // চ্যাটে সরাসরি পেস্ট করা HTML কোড
   if (msg.text && !msg.text.startsWith("/") && /<\s*(!doctype|html|head|body|script|style|div)\b/i.test(msg.text)) {
     const fileId = await sendCodeAsFile(env, chatId, msg.text);
     if (!fileId) return say("⚠️ কোড প্রসেস করা যায়নি। কোডটা .html ফাইল বানিয়ে পাঠান।");
     const t = msg.text.match(/<title[^>]*>([^<]{1,30})<\/title>/i);
     const name = (t ? t[1].trim() : "My App") || "My App";
-    await putState(env, uid, { zip: fileId, kind: "file", fname: "index.html", name, icon: "", gs: "", perms: [], step: "icon" });
-    return say(`✅ কোড পেয়েছি: "${name}"\n\n🖼️ এবার অ্যাপের আইকনের ছবি পাঠান (স্কয়ার হলে ভালো)।`, {
-      reply_markup: { inline_keyboard: [[{ text: "⏭️ স্কিপ (ডিফল্ট আইকন)", callback_data: "skip" }]] },
-    });
+    await putState(env, uid, { zip: fileId, kind: "file", fname: "index.html", name, slug: slugOf(name), icon: "", gs: "", perms: [], step: "name" });
+    return askName(say, "কোড পেয়েছি", name);
   }
 
   // ধাপ ১: ZIP
   if (msg.document && /\.zip$/i.test(msg.document.file_name || "")) {
     const name = (msg.caption || msg.document.file_name.replace(/\.zip$/i, "")).trim().slice(0, 30) || "My App";
-    await putState(env, uid, { zip: msg.document.file_id, kind: "zip", name, icon: "", gs: "", perms: [], step: "icon" });
-    return say(`✅ ZIP পেয়েছি: "${name}"\n\n🖼️ এবার অ্যাপের আইকনের ছবি পাঠান (স্কয়ার হলে ভালো)।`, {
-      reply_markup: { inline_keyboard: [[{ text: "⏭️ স্কিপ (ডিফল্ট আইকন)", callback_data: "skip" }]] },
-    });
+    await putState(env, uid, { zip: msg.document.file_id, kind: "zip", name, slug: slugOf(name), icon: "", gs: "", perms: [], step: "name" });
+    return askName(say, "ZIP পেয়েছি", name);
   }
 
   // ধাপ ২: আইকন
   const isImg = msg.photo || (msg.document && (msg.document.mime_type || "").startsWith("image/"));
   if (isImg) {
     const st = await getState(env, uid);
+    if (st && st.step === "name") return say("✏️ আগে অ্যাপের নাম লিখে পাঠান (বা নামই থাক বাটন চাপুন), তারপর আইকন নেব।");
     if (!st || st.step !== "icon") return say("📦 আগে ZIP ফাইল পাঠান, তারপর আইকন চাইব।");
     st.icon = msg.photo ? msg.photo[msg.photo.length - 1].file_id : msg.document.file_id;
     st.step = "perms";
@@ -167,10 +187,8 @@ async function onMessage(msg, env, origin) {
   if (msg.document) {
     const fname = (msg.document.file_name || "index.html").replace(/[^A-Za-z0-9._-]/g, "_");
     const name = (msg.caption || fname.replace(/\.[^.]+$/, "")).trim().slice(0, 30) || "My App";
-    await putState(env, uid, { zip: msg.document.file_id, kind: "file", fname, name: name === "index" ? "My App" : name, icon: "", gs: "", perms: [], step: "icon" });
-    return say(`✅ ফাইল পেয়েছি: "${fname}"\n\n🖼️ এবার অ্যাপের আইকনের ছবি পাঠান (স্কয়ার হলে ভালো)।`, {
-      reply_markup: { inline_keyboard: [[{ text: "⏭️ স্কিপ (ডিফল্ট আইকন)", callback_data: "skip" }]] },
-    });
+    await putState(env, uid, { zip: msg.document.file_id, kind: "file", fname, name: name === "index" ? "My App" : name, slug: slugOf(name === "index" ? "My App" : name), icon: "", gs: "", perms: [], step: "name" });
+    return askName(say, "ফাইল পেয়েছি", name === "index" ? "My App" : name);
   }
 
   return say("📦 ZIP, HTML ফাইল বা HTML কোড পাঠান।");
@@ -185,6 +203,17 @@ async function onCallback(cb, env, origin) {
   if (!allowed(env, uid)) return answer("অনুমতি নেই");
   const st = await getState(env, uid);
   if (!st) return answer("সময় শেষ, নতুন করে ZIP পাঠান");
+
+  if (cb.data === "keepname" && st.step === "name") {
+    st.step = "icon";
+    await putState(env, uid, st);
+    await answer("ঠিক আছে");
+    return tg(env, "editMessageText", {
+      chat_id: chatId, message_id: msgId,
+      text: `✅ অ্যাপের নাম: "${st.name}"\n\n` + ICON_ASK,
+      reply_markup: ICON_KB.reply_markup,
+    });
+  }
 
   if (cb.data === "skip" && st.step === "icon") {
     st.step = "perms";
@@ -218,10 +247,10 @@ async function onCallback(cb, env, origin) {
         text:
           "🔔 পুশ নোটিফিকেশনের জন্য Firebase-এর একটা ফাইল লাগবে:\n\n" +
           "1. console.firebase.google.com → আপনার প্রজেক্ট → Project settings → Your apps → Add app → Android\n" +
-          "2. Android package name হিসেবে ঠিক এটা দিন:\n" + "com.mrtopup." + slugOf(st.name) + "\n" +
+          "2. Android package name হিসেবে ঠিক এটা দিন:\n" + "com.mrtopup." + slugOf(st.slug || st.name) + "\n" +
           "3. Register app চাপুন, তারপর google-services.json ডাউনলোড করুন\n" +
           "4. ফাইলটা (নাম না বদলে) এখানে পাঠান — পাঠানোর সাথে সাথেই বিল্ড শুরু হবে।\n\n" +
-          "(পুশ পাঠাতে অ্যাপের slug: " + slugOf(st.name) + ")",
+          "(পুশ পাঠাতে অ্যাপের slug: " + slugOf(st.slug || st.name) + ")",
       });
     }
     if (!(await underLimit(env, uid))) {
@@ -265,7 +294,7 @@ async function dispatch(env, chatId, st, origin) {
           src_kind: st.kind === "file" ? "file:" + (st.fname || "index.html") : "zip",
           chat_id: String(chatId),
           app_name: st.name,
-          app_id: "com.mrtopup." + slugOf(st.name),
+          app_id: "com.mrtopup." + slugOf(st.slug || st.name),
           icon_id: st.icon || "",
           perms: st.perms.join(","),
           gs_id: st.gs || "",
