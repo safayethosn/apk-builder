@@ -4,8 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       file_id:
-        description: "Telegram file_id of the ZIP"
+        description: "Telegram file_id of the ZIP or file"
         required: true
+      src_kind:
+        description: "zip or file:<name>"
+        required: false
+        default: "zip"
       chat_id:
         description: "Telegram chat to send the APK to"
         required: true
@@ -25,6 +29,14 @@ on:
         description: "Comma separated permissions"
         required: false
         default: ""
+      gs_id:
+        description: "Telegram file_id of google-services.json"
+        required: false
+        default: ""
+      worker_url:
+        description: "Worker URL for push registration"
+        required: false
+        default: ""
 
 jobs:
   build:
@@ -33,11 +45,14 @@ jobs:
     env:
       TG: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       FILE_ID: ${{ inputs.file_id }}
+      SRC: ${{ inputs.src_kind }}
       CHAT_ID: ${{ inputs.chat_id }}
       APP_NAME: ${{ inputs.app_name }}
       APP_ID: ${{ inputs.app_id }}
       ICON_ID: ${{ inputs.icon_id }}
       PERMS: ${{ inputs.perms }}
+      GS_ID: ${{ inputs.gs_id }}
+      WORKER_URL: ${{ inputs.worker_url }}
 
     steps:
       - uses: actions/setup-java@v4
@@ -49,19 +64,44 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Download ZIP from Telegram
+      - name: Download source from Telegram
         run: |
           FILE_PATH=$(curl -s "https://api.telegram.org/bot$TG/getFile?file_id=$FILE_ID" | jq -r '.result.file_path')
-          if [ -z "$FILE_PATH" ] || [ "$FILE_PATH" = "null" ]; then echo "ZIP download failed"; exit 1; fi
-          curl -s -o app.zip "https://api.telegram.org/file/bot$TG/$FILE_PATH"
+          if [ -z "$FILE_PATH" ] || [ "$FILE_PATH" = "null" ]; then echo "download failed"; exit 1; fi
           mkdir -p project/www
-          unzip -q app.zip -d project/www
+          if [ "${SRC%%:*}" = "file" ]; then
+            FN=$(basename "${SRC#file:}" | tr -cd 'A-Za-z0-9._-')
+            if [ -z "$FN" ]; then FN=index.html; fi
+            curl -s -o "project/www/$FN" "https://api.telegram.org/file/bot$TG/$FILE_PATH"
+            case "$FN" in
+              *.html|*.htm) if [ "$FN" != "index.html" ]; then mv "project/www/$FN" project/www/index.html; fi ;;
+            esac
+          else
+            curl -s -o app.zip "https://api.telegram.org/file/bot$TG/$FILE_PATH"
+            unzip -q app.zip -d project/www
+          fi
           cd project/www
-          # index.html কোনো সাব-ফোল্ডারে থাকলে সেটাকে উপরে নিয়ে আসা
           if [ ! -f index.html ]; then
             FOUND=$(find . -name index.html | head -n1)
-            if [ -z "$FOUND" ]; then echo "index.html not found"; exit 1; fi
-            cp -r "$(dirname "$FOUND")"/. .
+            if [ -n "$FOUND" ]; then
+              cp -r "$(dirname "$FOUND")"/. .
+            else
+              H=$(find . \( -name '*.html' -o -name '*.htm' \) | head -n1)
+              if [ -n "$H" ]; then
+                D=$(dirname "$H")
+                if [ "$D" != "." ]; then cp -r "$D"/. .; fi
+                mv -f "$(basename "$H")" index.html
+              else
+                # কোনো HTML নেই: css/js ফাইল জুড়ে একটা index.html বানানো
+                {
+                  echo '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>App</title>'
+                  find . -name '*.css' | sort | while read -r f; do echo "<link rel=\"stylesheet\" href=\"$f\">"; done
+                  echo '</head><body><div id="app"></div><div id="root"></div>'
+                  find . -name '*.js' | sort | while read -r f; do echo "<script src=\"$f\"></script>"; done
+                  echo '</body></html>'
+                } > index.html
+              fi
+            fi
           fi
           cd ../..
           # আইকন/স্প্ল্যাশ থাকলে আলাদা করে রাখা
@@ -83,14 +123,46 @@ jobs:
         run: |
           npm init -y > /dev/null
           npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          HAS_PUSH=0; echo ",$PERMS," | grep -q ",push," && HAS_PUSH=1
+          if [ "$HAS_PUSH" = "1" ]; then
+            npm install @capacitor/push-notifications@7
+            python3 - <<'PY'
+          import os
+          p = 'www/index.html'
+          s = open(p, encoding='utf-8', errors='ignore').read()
+          snip = """<script>
+          (function(){try{
+            var C=window.Capacitor; if(!C||!C.Plugins||!C.Plugins.PushNotifications) return;
+            var P=C.Plugins.PushNotifications;
+            P.addListener('registration',function(t){
+              fetch('WORKER_URL/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({app:'APPID',token:t.value})}).catch(function(){});
+            });
+            P.requestPermissions().then(function(r){ if(r.receive==='granted') P.register(); });
+          }catch(e){}})();
+          </script>"""
+          snip = snip.replace('WORKER_URL', os.environ['WORKER_URL']).replace('APPID', os.environ['APP_ID'])
+          i = s.lower().rfind('</body>')
+          s = s[:i] + snip + s[i:] if i != -1 else s + snip
+          open(p, 'w', encoding='utf-8').write(s)
+          PY
+          fi
           npx cap init "$APP_NAME" "$APP_ID" --web-dir www
           npx cap add android
+          if [ "$HAS_PUSH" = "1" ]; then
+            GP=$(curl -s "https://api.telegram.org/bot$TG/getFile?file_id=$GS_ID" | jq -r '.result.file_path')
+            if [ -z "$GP" ] || [ "$GP" = "null" ]; then echo "google-services.json download failed"; exit 1; fi
+            curl -s -o android/app/google-services.json "https://api.telegram.org/file/bot$TG/$GP"
+            if ! jq -e --arg p "$APP_ID" '.client[].client_info.android_client_info.package_name | select(. == $p)' android/app/google-services.json > /dev/null; then
+              curl -s --form-string "chat_id=$CHAT_ID" --form-string "text=❌ google-services.json-এর package name $APP_ID-এর সাথে মেলেনি। Firebase-এ অ্যাপ যোগের সময় ঠিক এই নামটা দিয়েছেন কিনা দেখুন।" "https://api.telegram.org/bot$TG/sendMessage" > /dev/null
+              exit 1
+            fi
+          fi
           # পারমিশন যোগ করা
           MANIFEST=android/app/src/main/AndroidManifest.xml
           add_perm() { grep -q "android.permission.$1\"" "$MANIFEST" || sed -i "/<application/i\\    <uses-permission android:name=\"android.permission.$1\" />" "$MANIFEST"; }
           for p in $(echo "$PERMS" | tr ',' ' '); do
             case "$p" in
-              notif) add_perm POST_NOTIFICATIONS ;;
+              notif|push) add_perm POST_NOTIFICATIONS ;;
               storage) for x in READ_EXTERNAL_STORAGE WRITE_EXTERNAL_STORAGE READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_MEDIA_AUDIO; do add_perm $x; done ;;
               call) add_perm CALL_PHONE ;;
               camera) add_perm CAMERA ;;
@@ -124,5 +196,5 @@ jobs:
         run: |
           curl -s \
             --form-string "chat_id=$CHAT_ID" \
-            --form-string "text=❌ APK বানানো যায়নি। ZIP-এ index.html আছে কিনা দেখুন, অথবা GitHub-এর Actions ট্যাবে লগ দেখুন।" \
+            --form-string "text=❌ APK বানানো যায়নি। ফাইল ঠিক আছে কিনা দেখুন, অথবা GitHub-এর Actions ট্যাবে লগ দেখুন।" \
             "https://api.telegram.org/bot$TG/sendMessage"
