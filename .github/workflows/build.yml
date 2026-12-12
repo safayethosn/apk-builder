@@ -17,6 +17,14 @@ on:
         description: "Package name"
         required: false
         default: "com.mrtopup.app"
+      icon_id:
+        description: "Telegram file_id of icon image"
+        required: false
+        default: ""
+      perms:
+        description: "Comma separated permissions"
+        required: false
+        default: ""
 
 jobs:
   build:
@@ -28,6 +36,8 @@ jobs:
       CHAT_ID: ${{ inputs.chat_id }}
       APP_NAME: ${{ inputs.app_name }}
       APP_ID: ${{ inputs.app_id }}
+      ICON_ID: ${{ inputs.icon_id }}
+      PERMS: ${{ inputs.perms }}
 
     steps:
       - uses: actions/setup-java@v4
@@ -47,10 +57,25 @@ jobs:
           mkdir -p project/www
           unzip -q app.zip -d project/www
           cd project/www
+          # index.html কোনো সাব-ফোল্ডারে থাকলে সেটাকে উপরে নিয়ে আসা
           if [ ! -f index.html ]; then
             FOUND=$(find . -name index.html | head -n1)
             if [ -z "$FOUND" ]; then echo "index.html not found"; exit 1; fi
             cp -r "$(dirname "$FOUND")"/. .
+          fi
+          cd ../..
+          # আইকন/স্প্ল্যাশ থাকলে আলাদা করে রাখা
+          mkdir -p project/assets
+          for f in icon.png splash.png; do
+            [ -f "project/www/$f" ] && cp "project/www/$f" "project/assets/$f" || true
+          done
+          # চ্যাটে পাঠানো আইকন থাকলে সেটাই ব্যবহার হবে
+          if [ -n "$ICON_ID" ]; then
+            IP=$(curl -s "https://api.telegram.org/bot$TG/getFile?file_id=$ICON_ID" | jq -r '.result.file_path')
+            if [ -n "$IP" ] && [ "$IP" != "null" ]; then
+              curl -s -o icon_raw "https://api.telegram.org/file/bot$TG/$IP"
+              convert icon_raw -resize 1024x1024^ -gravity center -extent 1024x1024 project/assets/icon.png || echo "icon convert failed"
+            fi
           fi
 
       - name: Build Android app (Capacitor)
@@ -60,6 +85,25 @@ jobs:
           npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           npx cap init "$APP_NAME" "$APP_ID" --web-dir www
           npx cap add android
+          # পারমিশন যোগ করা
+          MANIFEST=android/app/src/main/AndroidManifest.xml
+          add_perm() { grep -q "android.permission.$1\"" "$MANIFEST" || sed -i "/<application/i\\    <uses-permission android:name=\"android.permission.$1\" />" "$MANIFEST"; }
+          for p in $(echo "$PERMS" | tr ',' ' '); do
+            case "$p" in
+              notif) add_perm POST_NOTIFICATIONS ;;
+              storage) for x in READ_EXTERNAL_STORAGE WRITE_EXTERNAL_STORAGE READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_MEDIA_AUDIO; do add_perm $x; done ;;
+              call) add_perm CALL_PHONE ;;
+              camera) add_perm CAMERA ;;
+              mic) add_perm RECORD_AUDIO; add_perm MODIFY_AUDIO_SETTINGS ;;
+              location) add_perm ACCESS_FINE_LOCATION; add_perm ACCESS_COARSE_LOCATION ;;
+              vibrate) add_perm VIBRATE ;;
+            esac
+          done
+          if [ -f assets/icon.png ]; then
+            [ -f assets/splash.png ] || cp assets/icon.png assets/splash.png
+            npm install -D @capacitor/assets
+            npx capacitor-assets generate --android || echo "icon generation skipped"
+          fi
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
