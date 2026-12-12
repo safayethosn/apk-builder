@@ -182,7 +182,7 @@ jobs:
 
       - name: Send APK to Telegram
         run: |
-          SAFE_NAME=$(echo "$APP_NAME" | tr -cd 'A-Za-z0-9_-')
+          SAFE_NAME="${APP_ID##*.}"
           [ -z "$SAFE_NAME" ] && SAFE_NAME="app"
           cp project/android/app/build/outputs/apk/debug/app-debug.apk "$SAFE_NAME.apk"
           curl -s \
