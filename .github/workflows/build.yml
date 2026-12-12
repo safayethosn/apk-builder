@@ -1,0 +1,84 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      file_id:
+        description: "Telegram file_id of the ZIP"
+        required: true
+      chat_id:
+        description: "Telegram chat to send the APK to"
+        required: true
+      app_name:
+        description: "App name"
+        required: false
+        default: "My App"
+      app_id:
+        description: "Package name"
+        required: false
+        default: "com.mrtopup.app"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TG: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      FILE_ID: ${{ inputs.file_id }}
+      CHAT_ID: ${{ inputs.chat_id }}
+      APP_NAME: ${{ inputs.app_name }}
+      APP_ID: ${{ inputs.app_id }}
+
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Download ZIP from Telegram
+        run: |
+          FILE_PATH=$(curl -s "https://api.telegram.org/bot$TG/getFile?file_id=$FILE_ID" | jq -r '.result.file_path')
+          if [ -z "$FILE_PATH" ] || [ "$FILE_PATH" = "null" ]; then echo "ZIP download failed"; exit 1; fi
+          curl -s -o app.zip "https://api.telegram.org/file/bot$TG/$FILE_PATH"
+          mkdir -p project/www
+          unzip -q app.zip -d project/www
+          cd project/www
+          if [ ! -f index.html ]; then
+            FOUND=$(find . -name index.html | head -n1)
+            if [ -z "$FOUND" ]; then echo "index.html not found"; exit 1; fi
+            cp -r "$(dirname "$FOUND")"/. .
+          fi
+
+      - name: Build Android app (Capacitor)
+        working-directory: project
+        run: |
+          npm init -y > /dev/null
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          npx cap init "$APP_NAME" "$APP_ID" --web-dir www
+          npx cap add android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Send APK to Telegram
+        run: |
+          SAFE_NAME=$(echo "$APP_NAME" | tr -cd 'A-Za-z0-9_-')
+          [ -z "$SAFE_NAME" ] && SAFE_NAME="app"
+          cp project/android/app/build/outputs/apk/debug/app-debug.apk "$SAFE_NAME.apk"
+          curl -s \
+            --form-string "chat_id=$CHAT_ID" \
+            --form-string "caption=✅ আপনার APK তৈরি: $APP_NAME" \
+            -F "document=@$SAFE_NAME.apk" \
+            "https://api.telegram.org/bot$TG/sendDocument"
+
+      - name: Report failure
+        if: failure()
+        run: |
+          curl -s \
+            --form-string "chat_id=$CHAT_ID" \
+            --form-string "text=❌ APK বানানো যায়নি। ZIP-এ index.html আছে কিনা দেখুন, অথবা GitHub-এর Actions ট্যাবে লগ দেখুন।" \
+            "https://api.telegram.org/bot$TG/sendMessage"
