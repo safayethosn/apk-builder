@@ -114,7 +114,12 @@ jobs:
             IP=$(curl -s "https://api.telegram.org/bot$TG/getFile?file_id=$ICON_ID" | jq -r '.result.file_path')
             if [ -n "$IP" ] && [ "$IP" != "null" ]; then
               curl -s -o icon_raw "https://api.telegram.org/file/bot$TG/$IP"
-              convert icon_raw -resize 1024x1024^ -gravity center -extent 1024x1024 project/assets/icon.png || echo "icon convert failed"
+              convert "icon_raw[0]" -resize 1024x1024^ -gravity center -extent 1024x1024 project/assets/icon.png || ICON_FAIL=1
+            else
+              ICON_FAIL=1
+            fi
+            if [ "${ICON_FAIL:-0}" = "1" ]; then
+              curl -s --form-string "chat_id=$CHAT_ID" --form-string "text=⚠️ আইকনের ছবিটা ব্যবহার করা যায়নি। JPG/PNG ছবি দিয়ে আবার চেষ্টা করুন।" "https://api.telegram.org/bot$TG/sendMessage" > /dev/null
             fi
           fi
 
@@ -171,8 +176,12 @@ jobs:
               vibrate) add_perm VIBRATE ;;
             esac
           done
-          if [ -f assets/icon.png ]; then
-            echo "ICON: custom icon found, installing into res folders"
+          # আইকন না থাকলে অ্যাপের নামের প্রথম অক্ষর দিয়ে বানানো (Capacitor-এর লোগো যেন না আসে)
+          if [ ! -f assets/icon.png ]; then
+            L=$(printf '%s' "$APP_NAME" | LC_ALL=C tr -cd 'A-Za-z0-9' | head -c1 | tr 'a-z' 'A-Z')
+            mkdir -p assets
+            convert -size 1024x1024 xc:'#2F5BFF' -font DejaVu-Sans-Bold -pointsize 560 -fill white -gravity center -annotate +0+0 "${L:-A}" assets/icon.png
+          fi
             RES=android/app/src/main/res
             # ডিফল্ট আইকনের সব ফাইল মুছে নিজের আইকন বসানো (অ্যাডাপটিভ XML বাদ, যাতে ডিফল্ট আর না আসে)
             rm -f $RES/mipmap-anydpi-v26/ic_launcher.xml $RES/mipmap-anydpi-v26/ic_launcher_round.xml
@@ -184,10 +193,12 @@ jobs:
               convert "$RES/mipmap-$d/ic_launcher.png" \( -size ${z}x${z} xc:none -fill white -draw "circle $((z/2)),$((z/2)) $((z/2)),0" \) -compose DstIn -composite -depth 8 "$RES/mipmap-$d/ic_launcher_round.png"
               cp "$RES/mipmap-$d/ic_launcher.png" "$RES/mipmap-$d/ic_launcher_foreground.png"
             done
-            ls -la $RES/mipmap-xxxhdpi/
-          else
-            echo "ICON: no custom icon, using default"
-          fi
+          # পুরোনো Android-এর স্প্ল্যাশ স্ক্রিনেও নিজের আইকন
+          find "$RES" -name splash.png | while read -r f; do
+            wh=$(identify -format '%wx%h' "$f")
+            w=${wh%x*}; h=${wh#*x}; m=$(( (w<h?w:h) / 3 ))
+            convert -size "$wh" xc:white \( assets/icon.png -resize ${m}x${m} \) -gravity center -composite "$f"
+          done
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
