@@ -27,10 +27,15 @@ export default {
     const update = await request.json();
     try {
       if (update.callback_query) await onCallback(update.callback_query, env);
-      else if (update.message) await onMessage(update.message, env);
+      else {
+        const m = update.message || update.edited_message;
+        if (m && ["group", "supergroup"].includes(m.chat.type)) await onGroup(m, env, !!update.edited_message);
+        else if (update.message) await onMessage(update.message, env);
+      }
     } catch (e) {
       const id = update.message?.chat.id || update.callback_query?.message?.chat.id;
-      if (id) await send(env, id, "⚠️ একটু সমস্যা হয়েছে, আবার চেষ্টা করুন।", BACK);
+      const chat = (update.message || update.edited_message || update.callback_query?.message)?.chat;
+      if (id && chat?.type === "private") await send(env, id, "⚠️ একটু সমস্যা হয়েছে, আবার চেষ্টা করুন।", BACK);
       if (env.OWNER_ID) await send(env, env.OWNER_ID, "⚠️ বটে এরর: " + e.message);
     }
     return new Response("ok");
@@ -121,6 +126,95 @@ async function onMessage(msg, env) {
   return say(reply, MENU);
 }
 
+// ---------- গ্রুপ সামলানো ----------
+
+const WARN_LIMIT = 3;
+const GROUP_HELP =
+  "👮 অ্যাডমিন কমান্ড (কারো মেসেজে রিপ্লাই দিয়ে লিখুন):\n" +
+  "/warn — সতর্ক করা (৩ বার হলে ২৪ ঘণ্টা মিউট)\n/mute — ২৪ ঘণ্টা মিউট\n/unmute — মিউট তোলা\n" +
+  "/ban — বের করে দেওয়া\n/unban — ব্যান তোলা\n\n" +
+  "/badword শব্দ — শব্দ নিষিদ্ধ করা\n/unbadword শব্দ — নিষেধ তোলা";
+
+async function isAdmin(env, msg) {
+  if (msg.sender_chat?.id === msg.chat.id || isOwner(env, msg.from?.id)) return true;
+  const j = await (await tg(env, "getChatMember", { chat_id: msg.chat.id, user_id: msg.from.id })).json();
+  // যাচাই করা না গেলে কারো মেসেজ মোছা হবে না
+  return !j.ok || ["creator", "administrator"].includes(j.result.status);
+}
+
+const mute = (env, chatId, userId) =>
+  tg(env, "restrictChatMember", {
+    chat_id: chatId, user_id: userId,
+    permissions: { can_send_messages: false },
+    until_date: Math.floor(Date.now() / 1000) + 86400,
+  });
+
+async function warn(env, chatId, user, reason) {
+  const k = `w:${chatId}:${user.id}`;
+  const n = parseInt((await env.DB.get(k)) || "0", 10) + 1;
+  if (n >= WARN_LIMIT) {
+    await env.DB.delete(k);
+    const j = await (await mute(env, chatId, user.id)).json();
+    return send(env, chatId, j.ok ? `🔇 ${user.first_name} ২৪ ঘণ্টার জন্য মিউট। (${reason})` : `⚠️ ${user.first_name}-কে মিউট করা গেল না। বটের অ্যাডমিন পারমিশন দেখুন।`);
+  }
+  await env.DB.put(k, String(n), { expirationTtl: 2592000 });
+  return send(env, chatId, `⚠️ ${user.first_name}, ${reason}। সতর্কতা ${n}/${WARN_LIMIT}`);
+}
+
+async function onGroup(msg, env, edited) {
+  const chatId = msg.chat.id;
+
+  if (msg.new_chat_members) {
+    const names = msg.new_chat_members.filter((u) => !u.is_bot).map((u) => u.first_name).join(", ");
+    if (names) await send(env, chatId, `👋 স্বাগতম ${names}!\nগ্রুপে লিংক বা বিজ্ঞাপন দেওয়া নিষেধ।`);
+    return;
+  }
+  // লিংক করা চ্যানেলের পোস্ট বাদ
+  if (msg.is_automatic_forward || !msg.from) return;
+
+  const text = msg.text || msg.caption || "";
+  const [first, ...more] = text.trim().split(/\s+/);
+  const cmd = first.split("@")[0].toLowerCase();
+  const word = more.join(" ").toLowerCase();
+  const words = await getJ(env, "bad:" + chatId, []);
+  const commands = ["/ghelp", "/warn", "/mute", "/unmute", "/ban", "/unban", "/badword", "/unbadword"];
+
+  if (!edited && commands.includes(cmd) && (await isAdmin(env, msg))) {
+    if (cmd === "/ghelp") return send(env, chatId, GROUP_HELP);
+    if (cmd === "/badword" || cmd === "/unbadword") {
+      if (!word) return send(env, chatId, `ব্যবহার: ${cmd} শব্দ`);
+      const list = words.filter((w) => w !== word);
+      if (cmd === "/badword") list.push(word);
+      await putJ(env, "bad:" + chatId, list);
+      return send(env, chatId, "✅ তালিকা আপডেট হয়েছে।");
+    }
+    const target = msg.reply_to_message?.from;
+    if (!target || target.is_bot) return send(env, chatId, "যাকে করতে চান তার মেসেজে রিপ্লাই দিয়ে কমান্ডটা লিখুন।");
+    if (cmd === "/warn") return warn(env, chatId, target, "গ্রুপের নিয়ম মেনে চলুন");
+    const who = { chat_id: chatId, user_id: target.id };
+    let res;
+    if (cmd === "/mute") res = await mute(env, chatId, target.id);
+    if (cmd === "/ban") res = await tg(env, "banChatMember", who);
+    if (cmd === "/unban") res = await tg(env, "unbanChatMember", { ...who, only_if_banned: true });
+    if (cmd === "/unmute") {
+      // গ্রুপের সাধারণ পারমিশন ফিরিয়ে দেওয়া
+      const chat = await (await tg(env, "getChat", { chat_id: chatId })).json();
+      res = await tg(env, "restrictChatMember", { ...who, permissions: chat.result?.permissions || { can_send_messages: true } });
+    }
+    const j = await res.json();
+    return send(env, chatId, j.ok ? `✅ ${target.first_name}: ${cmd.slice(1)} করা হয়েছে।` : "❌ হয়নি: " + j.description);
+  }
+
+  const hasLink = [...(msg.entities || []), ...(msg.caption_entities || [])].some((e) => e.type === "url" || e.type === "text_link");
+  const lower = text.toLowerCase();
+  const hasBad = words.some((w) => lower.includes(w));
+  if (!hasLink && !hasBad) return;
+  if (await isAdmin(env, msg)) return;
+
+  const del = await (await tg(env, "deleteMessage", { chat_id: chatId, message_id: msg.message_id })).json();
+  if (del.ok) await warn(env, chatId, msg.from, hasLink ? "লিংক দেওয়া নিষেধ" : "নিষিদ্ধ শব্দ ব্যবহার করবেন না");
+}
+
 // ---------- মালিকের কমান্ড ----------
 
 async function ownerCommand(env, text, say) {
@@ -136,8 +230,27 @@ async function ownerCommand(env, text, say) {
       "/del ID — প্রোডাক্ট মুছুন\n" +
       "/setpay bkash 01XXXXXXXXX — পেমেন্ট নম্বর\n" +
       "/setpay nagad 01XXXXXXXXX\n" +
-      "/orders — অপেক্ষমাণ অর্ডার"
+      "/orders — অপেক্ষমাণ অর্ডার\n\n" +
+      "📢 চ্যানেল:\n/setchannel @চ্যানেলের_নাম\n/post লেখা — চ্যানেলে পোস্ট\n\n" +
+      "👥 গ্রুপে /ghelp লিখলে গ্রুপের কমান্ড দেখবেন।"
     );
+    return true;
+  }
+
+  if (cmd === "/setchannel") {
+    const ch = restArr[0] || "";
+    if (!/^(@\w{4,}|-100\d+)$/.test(ch)) { await say("ব্যবহার: /setchannel @চ্যানেলের_নাম"); return true; }
+    await env.DB.put("channel", ch);
+    await say(`✅ চ্যানেল সেট: ${ch}\nবটকে ওই চ্যানেলের অ্যাডমিন করুন।`);
+    return true;
+  }
+
+  if (cmd === "/post") {
+    const ch = await env.DB.get("channel");
+    if (!ch) { await say("আগে /setchannel @চ্যানেলের_নাম দিন।"); return true; }
+    if (!rest) { await say("ব্যবহার: /post আপনার লেখা"); return true; }
+    const j = await (await send(env, ch, rest)).json();
+    await say(j.ok ? "✅ পোস্ট হয়েছে।" : "❌ পোস্ট হয়নি: " + j.description);
     return true;
   }
 
