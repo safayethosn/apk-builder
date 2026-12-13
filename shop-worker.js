@@ -130,7 +130,7 @@ async function ownerCommand(env, text, say) {
   if (cmd === "/help") {
     await say(
       "🛠 মালিকের কমান্ড:\n\n" +
-      "/add নাম | দাম | বিবরণ(ঐচ্ছিক)\n  যেমন: /add ১০০ ডায়মন্ড | 80 | ইনস্ট্যান্ট ডেলিভারি\n" +
+      "/add নাম | দাম | বিবরণ(ঐচ্ছিক)  (| এর বদলে । ও চলবে)\n  যেমন: /add ১০০ ডায়মন্ড | 80 | ইনস্ট্যান্ট ডেলিভারি\n" +
       "/products — সব প্রোডাক্ট (ID সহ)\n" +
       "/price ID নতুনদাম — দাম বদলান\n" +
       "/del ID — প্রোডাক্ট মুছুন\n" +
@@ -142,7 +142,17 @@ async function ownerCommand(env, text, say) {
   }
 
   if (cmd === "/add") {
-    const [name, price, ...d] = rest.split("|").map((x) => x.trim());
+    // "|" বা "।" দিয়ে আলাদা করা যাবে: প্রথম দুটো চিহ্নে নাম ও দাম, বাকিটা বিবরণ
+    const parts = [];
+    let cur = rest;
+    for (let i = 0; i < 2; i++) {
+      const k = cur.search(/[|।]/);
+      if (k < 0) break;
+      parts.push(cur.slice(0, k).trim());
+      cur = cur.slice(k + 1);
+    }
+    parts.push(cur.trim());
+    const [name, price, ...d] = parts;
     const p = parseInt(toEn(price || ""), 10);
     if (!name || !p || p <= 0) {
       await say("ব্যবহার: /add নাম | দাম | বিবরণ(ঐচ্ছিক)\nউদাহরণ: /add ১০০ ডায়মন্ড | 80 | ইনস্ট্যান্ট ডেলিভারি");
@@ -152,7 +162,7 @@ async function ownerCommand(env, text, say) {
     const id = list.reduce((m, x) => Math.max(m, x.id), 0) + 1;
     list.push({ id, name, price: p, desc: d.join("|") });
     await putJ(env, "products", list);
-    await say(`✅ প্রোডাক্ট যোগ হয়েছে:\n#${id} ${name} — ৳${p}`);
+    await say(`✅ প্রোডাক্ট যোগ হয়েছে:\n#${id} ${name} — ৳${p}${d.join(" ") ? "\n" + d.join(" ") : ""}`);
     return true;
   }
 
