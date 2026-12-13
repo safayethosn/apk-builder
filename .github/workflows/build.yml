@@ -172,9 +172,21 @@ jobs:
             esac
           done
           if [ -f assets/icon.png ]; then
-            [ -f assets/splash.png ] || cp assets/icon.png assets/splash.png
-            npm install -D @capacitor/assets
-            npx capacitor-assets generate --android || echo "icon generation skipped"
+            echo "ICON: custom icon found, installing into res folders"
+            RES=android/app/src/main/res
+            # ডিফল্ট আইকনের সব ফাইল মুছে নিজের আইকন বসানো (অ্যাডাপটিভ XML বাদ, যাতে ডিফল্ট আর না আসে)
+            rm -f $RES/mipmap-anydpi-v26/ic_launcher.xml $RES/mipmap-anydpi-v26/ic_launcher_round.xml
+            rm -f $RES/drawable-v24/ic_launcher_foreground.xml $RES/drawable/ic_launcher_background.xml
+            for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+              d=${pair%%:*}; z=${pair##*:}
+              mkdir -p "$RES/mipmap-$d"
+              convert assets/icon.png -resize ${z}x${z}^ -gravity center -extent ${z}x${z} -depth 8 "$RES/mipmap-$d/ic_launcher.png"
+              convert "$RES/mipmap-$d/ic_launcher.png" \( -size ${z}x${z} xc:none -fill white -draw "circle $((z/2)),$((z/2)) $((z/2)),0" \) -compose DstIn -composite -depth 8 "$RES/mipmap-$d/ic_launcher_round.png"
+              cp "$RES/mipmap-$d/ic_launcher.png" "$RES/mipmap-$d/ic_launcher_foreground.png"
+            done
+            ls -la $RES/mipmap-xxxhdpi/
+          else
+            echo "ICON: no custom icon, using default"
           fi
           cd android
           chmod +x gradlew
