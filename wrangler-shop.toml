@@ -1,0 +1,7 @@
+name = "mrtopup-shop"
+main = "shop-worker.js"
+compatibility_date = "2025-01-01"
+
+[[kv_namespaces]]
+binding = "DB"
+id = "এখানে_নতুন_KV_ID_বসান"
