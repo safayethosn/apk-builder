@@ -64,6 +64,12 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Install ImageMagick
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq imagemagick fonts-dejavu-core > /dev/null
+          convert -version | head -n1
+
       - name: Download source from Telegram
         run: |
           FILE_PATH=$(curl -s "https://api.telegram.org/bot$TG/getFile?file_id=$FILE_ID" | jq -r '.result.file_path')
