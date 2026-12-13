@@ -79,6 +79,9 @@ async function onMessage(msg, env) {
   const text = (msg.text || "").trim();
   const say = (t, m) => send(env, chatId, t, m);
 
+  // কমান্ড মেনু সাজানো (মালিক /start বা /help দিলে)
+  if (/^\/(start|help)/.test(text) && isOwner(env, uid)) await setMenus(env);
+
   // মালিকের কমান্ড
   if (text.startsWith("/") && isOwner(env, uid) && (await ownerCommand(env, text, say))) return;
 
@@ -213,6 +216,28 @@ async function onGroup(msg, env, edited) {
 
   const del = await (await tg(env, "deleteMessage", { chat_id: chatId, message_id: msg.message_id })).json();
   if (del.ok) await warn(env, chatId, msg.from, hasLink ? "লিংক দেওয়া নিষেধ" : "নিষিদ্ধ শব্দ ব্যবহার করবেন না");
+}
+
+// ---------- কমান্ড মেনু ----------
+
+async function setMenus(env) {
+  const list = (o) => Object.entries(o).map(([command, description]) => ({ command, description }));
+  const user = { start: "মেনু খুলুন", cancel: "বাতিল করুন", id: "আমার টেলিগ্রাম আইডি" };
+  const owner = {
+    ...user,
+    help: "মালিকের সব কমান্ড", add: "প্রোডাক্ট যোগ করুন", products: "সব প্রোডাক্ট", price: "দাম বদলান",
+    del: "প্রোডাক্ট মুছুন", setpay: "পেমেন্ট নম্বর দিন", orders: "অপেক্ষমাণ অর্ডার",
+    setchannel: "চ্যানেল সেট করুন", post: "চ্যানেলে পোস্ট করুন",
+  };
+  const group = {
+    ghelp: "গ্রুপের কমান্ড", warn: "সতর্ক করুন", mute: "২৪ ঘণ্টা মিউট", unmute: "মিউট তুলুন",
+    ban: "বের করে দিন", unban: "ব্যান তুলুন", badword: "শব্দ নিষিদ্ধ করুন", unbadword: "নিষেধ তুলুন",
+  };
+  const set = (commands, scope) => tg(env, "setMyCommands", { commands: list(commands), scope });
+  await set(user, { type: "default" });
+  await set(user, { type: "all_private_chats" });
+  await set(owner, { type: "chat", chat_id: Number(env.OWNER_ID) });
+  await set(group, { type: "all_chat_administrators" });
 }
 
 // ---------- মালিকের কমান্ড ----------
