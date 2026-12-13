@@ -125,7 +125,7 @@ async function onMessage(msg, env, origin) {
   }
 
   // google-services.json (পুশের জন্য)
-  if (msg.document && msg.document.file_name === "google-services.json") {
+  if (msg.document && /^google-services.*\.json$/i.test(msg.document.file_name || "")) {
     const st = await getState(env, uid);
     if (!st || st.step !== "gs") return say("📦 আগে ZIP পাঠান, তারপর পারমিশনে 'পুশ নোটিফিকেশন' বেছে নিন।");
     st.gs = msg.document.file_id;
@@ -408,4 +408,4 @@ async function sendCodeAsFile(env, chatId, code) {
   const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`, { method: "POST", body: fd });
   const j = await r.json();
   return j.result && j.result.document ? j.result.document.file_id : null;
-}
+        }
