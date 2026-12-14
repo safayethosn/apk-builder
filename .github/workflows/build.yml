@@ -220,6 +220,17 @@ jobs:
             -F "document=@$SAFE_NAME.apk" \
             "https://api.telegram.org/bot$TG/sendDocument"
 
+      - name: Notify shop bot
+        if: ${{ vars.SHOP_BOT != '' }}
+        continue-on-error: true
+        env:
+          SHOP_BOT: ${{ vars.SHOP_BOT }}
+        run: |
+          curl -s \
+            --form-string "chat_id=@${SHOP_BOT#@}" \
+            --form-string "text=✅ নতুন APK তৈরি হয়েছে: $APP_NAME" \
+            "https://api.telegram.org/bot$TG/sendMessage"
+
       - name: Report failure
         if: failure()
         run: |
