@@ -112,6 +112,9 @@ async function onMessage(msg, env) {
   }
   if (text.startsWith("/id")) return say("🆔 আপনার টেলিগ্রাম ID: " + uid);
 
+  // অচেনা কমান্ড AI-তে যাবে না
+  if (text.startsWith("/")) return say("এই কমান্ডটা চিনতে পারলাম না।", MENU);
+
   if (!text) return say("দয়া করে লিখে জানান, বা মেনু ব্যবহার করুন।", MENU);
 
   const st = await getState(env, uid);
@@ -352,6 +355,23 @@ async function ownerCommand(env, text, say) {
     if (!rest) { await say("ব্যবহার: /setpromo আপনার প্রচারের লেখা"); return true; }
     await env.DB.put("promo", rest);
     await say("✅ প্রচারের লেখা সেভ হয়েছে।\nযে গ্রুপে প্রচার চান, সেখানে বট যোগ করে /addpromo লিখুন।");
+    return true;
+  }
+
+  if (cmd === "/addpromo" || cmd === "/stoppromo") {
+    const name = (restArr[0] || "").replace(/^(https?:\/\/)?t\.me\//, "@");
+    if (!/^@\w{4,}$/.test(name)) { await say(`ব্যবহার: ${cmd} @গ্রুপের_নাম`); return true; }
+    const chat = await (await tg(env, "getChat", { chat_id: name })).json();
+    if (!chat.ok || !["group", "supergroup"].includes(chat.result.type)) { await say("এই নামে কোনো পাবলিক গ্রুপ পাওয়া যায়নি।"); return true; }
+    const list = (await getPromoGroups(env)).filter((g) => g !== chat.result.id);
+    if (cmd === "/addpromo") {
+      const me = await (await tg(env, "getMe", {})).json();
+      const m = await (await tg(env, "getChatMember", { chat_id: chat.result.id, user_id: me.result.id })).json();
+      if (!m.ok || ["left", "kicked"].includes(m.result.status)) { await say(`⚠️ বট এখনও ${name} গ্রুপে নেই। আগে গ্রুপের অ্যাডমিনের অনুমতি নিয়ে বটকে যোগ করুন, তারপর আবার লিখুন।`); return true; }
+      list.push(chat.result.id);
+    }
+    await putJ(env, "pgroups", list);
+    await say(cmd === "/addpromo" ? `✅ ${name} গ্রুপে প্রচার চালু হলো।` : `🛑 ${name} গ্রুপে প্রচার বন্ধ হলো।`);
     return true;
   }
 
@@ -624,6 +644,8 @@ async function askAI(env, uid, text) {
     const model = env.GEMINI_MODEL || "gemini-flash-latest";
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: "POST",
+      // Gemini আটকে গেলে পুরো বট যেন বসে না থাকে
+      signal: AbortSignal.timeout(15000),
       headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
