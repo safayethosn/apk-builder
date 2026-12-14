@@ -15,6 +15,8 @@ const MENU = {
     ],
   ],
 };
+// কমান্ড তালিকা বদলালে এই সংখ্যা বাড়াতে হবে
+const MENU_VER = "2";
 const BACK = { inline_keyboard: [[{ text: "🏠 মেনু", callback_data: "menu" }]] };
 const WELCOME = "👋 আসসালামু আলাইকুম! MrTopup-এ স্বাগতম।\n\nনিচের মেনু থেকে বেছে নিন:";
 
@@ -91,7 +93,11 @@ async function onMessage(msg, env) {
   }
 
   // কমান্ড মেনু সাজানো (মালিক /start বা /help দিলে)
-  if (/^\/(start|help)/.test(text) && isOwner(env, uid)) await setMenus(env);
+  // মেনু একবার বসালেই থাকে, তাই প্রতিবার পাঠানো হয় না
+  if (/^\/(start|help)/.test(text) && isOwner(env, uid) && (await env.DB.get("menuver")) !== MENU_VER) {
+    await setMenus(env);
+    await env.DB.put("menuver", MENU_VER);
+  }
 
   // মালিকের কমান্ড
   if (text.startsWith("/") && isOwner(env, uid) && (await ownerCommand(env, text, say))) return;
@@ -294,10 +300,12 @@ async function setMenus(env) {
     ban: "বের করে দিন", unban: "ব্যান তুলুন", badword: "শব্দ নিষিদ্ধ করুন", unbadword: "নিষেধ তুলুন",
   };
   const set = (commands, scope) => tg(env, "setMyCommands", { commands: list(commands), scope });
-  await set(user, { type: "default" });
-  await set(user, { type: "all_private_chats" });
-  await set(owner, { type: "chat", chat_id: Number(env.OWNER_ID) });
-  await set(group, { type: "all_chat_administrators" });
+  await Promise.all([
+    set(user, { type: "default" }),
+    set(user, { type: "all_private_chats" }),
+    set(owner, { type: "chat", chat_id: Number(env.OWNER_ID) }),
+    set(group, { type: "all_chat_administrators" }),
+  ]);
 }
 
 // ---------- মালিকের কমান্ড ----------
