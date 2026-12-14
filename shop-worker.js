@@ -19,6 +19,10 @@ const BACK = { inline_keyboard: [[{ text: "🏠 মেনু", callback_data: "m
 const WELCOME = "👋 আসসালামু আলাইকুম! MrTopup-এ স্বাগতম।\n\nনিচের মেনু থেকে বেছে নিন:";
 
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runPromo(env));
+  },
+
   async fetch(request, env) {
     if (request.method !== "POST") return new Response("Shop bot is running");
     if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
@@ -78,6 +82,13 @@ async function onMessage(msg, env) {
   const uid = msg.from.id;
   const text = (msg.text || "").trim();
   const say = (t, m) => send(env, chatId, t, m);
+
+  // অন্য বটের মেসেজ: শুধু নিজের APK বটেরটা মালিককে জানানো, কখনো উত্তর নয় (না হলে দুই বট অনন্ত লুপে পড়বে)
+  if (msg.from.is_bot) {
+    const apk = (env.APK_BOT || "mrtopup_help_bot").toLowerCase();
+    if ((msg.from.username || "").toLowerCase() === apk && env.OWNER_ID) await send(env, env.OWNER_ID, "📲 APK বট: " + text.slice(0, 500));
+    return;
+  }
 
   // কমান্ড মেনু সাজানো (মালিক /start বা /help দিলে)
   if (/^\/(start|help)/.test(text) && isOwner(env, uid)) await setMenus(env);
@@ -175,6 +186,8 @@ async function onGroup(msg, env, edited) {
   // লিংক করা চ্যানেলের পোস্ট বাদ
   if (msg.is_automatic_forward || !msg.from) return;
 
+  if (!edited && (await promoGroupCommand(env, msg))) return;
+
   const text = msg.text || msg.caption || "";
   const [first, ...more] = text.trim().split(/\s+/);
   const cmd = first.split("@")[0].toLowerCase();
@@ -218,6 +231,52 @@ async function onGroup(msg, env, edited) {
   if (del.ok) await warn(env, chatId, msg.from, hasLink ? "লিংক দেওয়া নিষেধ" : "নিষিদ্ধ শব্দ ব্যবহার করবেন না");
 }
 
+// ---------- প্রচার ----------
+
+const getPromoGroups = (env) => getJ(env, "pgroups", []);
+
+async function promoGroupCommand(env, msg) {
+  const cmd = (msg.text || "").trim().split(/\s+/)[0].split("@")[0].toLowerCase();
+  if (cmd !== "/addpromo" && cmd !== "/stoppromo") return false;
+  // চালু করতে পারবেন শুধু মালিক, বন্ধ করতে পারবেন মালিক বা গ্রুপের অ্যাডমিন
+  const allowed = cmd === "/addpromo" ? isOwner(env, msg.from.id) : await isAdmin(env, msg);
+  if (!allowed) return true;
+  const list = (await getPromoGroups(env)).filter((g) => g !== msg.chat.id);
+  if (cmd === "/addpromo") list.push(msg.chat.id);
+  await putJ(env, "pgroups", list);
+  await send(env, msg.chat.id, cmd === "/addpromo" ? "✅ এই গ্রুপে প্রচার চালু হলো। বন্ধ করতে /stoppromo" : "🛑 এই গ্রুপে প্রচার বন্ধ হলো।");
+  return true;
+}
+
+async function sendPromo(env, chatId, text) {
+  const me = await (await tg(env, "getMe", {})).json();
+  const markup = me.result?.username
+    ? { inline_keyboard: [[{ text: "🛒 অর্ডার করুন", url: `https://t.me/${me.result.username}` }]] }
+    : undefined;
+  return (await send(env, chatId, text, markup)).json();
+}
+
+async function runPromo(env, force) {
+  const text = await env.DB.get("promo");
+  if (!text) return 0;
+  const hours = parseInt((await env.DB.get("promohours")) || "12", 10);
+  const last = parseInt((await env.DB.get("promolast")) || "0", 10);
+  // ক্রন কয়েক সেকেন্ড আগে-পরে চলতে পারে, তাই ৫ মিনিট ছাড়
+  if (!force && Date.now() - last < hours * 3600000 - 300000) return 0;
+  await env.DB.put("promolast", String(Date.now()));
+  let sent = 0;
+  const groups = await getPromoGroups(env);
+  const keep = [];
+  for (const g of groups) {
+    const j = await sendPromo(env, g, text);
+    if (j.ok) sent++;
+    // বটকে বের করে দিলে বা ব্লক করলে তালিকা থেকে বাদ
+    if (j.ok || j.error_code !== 403) keep.push(g);
+  }
+  if (keep.length !== groups.length) await putJ(env, "pgroups", keep);
+  return sent;
+}
+
 // ---------- কমান্ড মেনু ----------
 
 async function setMenus(env) {
@@ -228,6 +287,7 @@ async function setMenus(env) {
     help: "মালিকের সব কমান্ড", add: "প্রোডাক্ট যোগ করুন", products: "সব প্রোডাক্ট", price: "দাম বদলান",
     del: "প্রোডাক্ট মুছুন", setpay: "পেমেন্ট নম্বর দিন", orders: "অপেক্ষমাণ অর্ডার",
     setchannel: "চ্যানেল সেট করুন", post: "চ্যানেলে পোস্ট করুন",
+    setpromo: "প্রচারের লেখা দিন", promotime: "কত ঘণ্টা পরপর", promonow: "এখনই প্রচার করুন",
   };
   const group = {
     ghelp: "গ্রুপের কমান্ড", warn: "সতর্ক করুন", mute: "২৪ ঘণ্টা মিউট", unmute: "মিউট তুলুন",
@@ -257,6 +317,7 @@ async function ownerCommand(env, text, say) {
       "/setpay nagad 01XXXXXXXXX\n" +
       "/orders — অপেক্ষমাণ অর্ডার\n\n" +
       "📢 চ্যানেল:\n/setchannel @চ্যানেলের_নাম\n/post লেখা — চ্যানেলে পোস্ট\n\n" +
+      "📣 প্রচার:\n/setpromo লেখা\n/promotime ঘণ্টা (ডিফল্ট ১২)\n/promonow — এখনই পাঠান\nগ্রুপে /addpromo, বন্ধ করতে /stoppromo\n\n" +
       "👥 গ্রুপে /ghelp লিখলে গ্রুপের কমান্ড দেখবেন।"
     );
     return true;
@@ -276,6 +337,27 @@ async function ownerCommand(env, text, say) {
     if (!rest) { await say("ব্যবহার: /post আপনার লেখা"); return true; }
     const j = await (await send(env, ch, rest)).json();
     await say(j.ok ? "✅ পোস্ট হয়েছে।" : "❌ পোস্ট হয়নি: " + j.description);
+    return true;
+  }
+
+  if (cmd === "/setpromo") {
+    if (!rest) { await say("ব্যবহার: /setpromo আপনার প্রচারের লেখা"); return true; }
+    await env.DB.put("promo", rest);
+    await say("✅ প্রচারের লেখা সেভ হয়েছে।\nযে গ্রুপে প্রচার চান, সেখানে বট যোগ করে /addpromo লিখুন।");
+    return true;
+  }
+
+  if (cmd === "/promotime") {
+    const h = parseInt(toEn(restArr[0] || ""), 10);
+    if (!h || h < 6 || h > 168) { await say("ব্যবহার: /promotime ঘণ্টা (৬ থেকে ১৬৮)"); return true; }
+    await env.DB.put("promohours", String(h));
+    await say(`✅ প্রতি ${h} ঘণ্টা পরপর প্রচার হবে।`);
+    return true;
+  }
+
+  if (cmd === "/promonow") {
+    const n = await runPromo(env, true);
+    await say(n ? `✅ ${n}টা গ্রুপে পাঠানো হয়েছে।` : "কোথাও পাঠানো যায়নি। /setpromo দিয়েছেন কিনা, আর গ্রুপে /addpromo লিখেছেন কিনা দেখুন।");
     return true;
   }
 
