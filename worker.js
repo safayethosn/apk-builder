@@ -69,9 +69,11 @@ const ICON_KB = { reply_markup: { inline_keyboard: [[{ text: "⏭️ স্ক�
 function cleanName(t) {
   return String(t).replace(/[<>&"'`$\\\n\r]/g, "").trim().slice(0, 30);
 }
-function askName(say, what, name) {
+function askName(say, what, name, moreBtn) {
+  const rows = [[{ text: `⏭️ "${name.slice(0, 25)}" নামই থাক`, callback_data: "keepname" }]];
+  if (moreBtn) rows.push([{ text: "➕ আরও ফাইল আছে (ZIP বানান)", callback_data: "morefiles" }]);
   return say(`✅ ${what}\n\n✏️ অ্যাপের নাম কী হবে? লিখে পাঠান (ফোনের হোম স্ক্রিনে এই নাম দেখাবে)।`, {
-    reply_markup: { inline_keyboard: [[{ text: `⏭️ "${name.slice(0, 25)}" নামই থাক`, callback_data: "keepname" }]] },
+    reply_markup: { inline_keyboard: rows },
   });
 }
 function slugOf(name) {
@@ -97,12 +99,26 @@ async function onMessage(msg, env, origin) {
       "ধাপগুলো:\n1️⃣ ZIP, HTML ফাইল বা HTML কোড পাঠান (index.html না থাকলেও চলবে)\n" +
       "2️⃣ আইকনের ছবি পাঠান (বা স্কিপ করুন)\n3️⃣ পারমিশন বেছে নিন\n4️⃣ APK পেয়ে যাবেন\n\n" +
       "অ্যাপের নাম দিতে চাইলে ZIP-এর সাথে caption-এ লিখুন। বাতিল করতে /cancel।\n\n" +
+      "📦 অনেকগুলো আলাদা ফাইল থাকলে: /zip লিখে ফাইলগুলো পাঠান, শেষে /done\n\n" +
       "🔔 পুশ পাঠাতে: /push অ্যাপের-slug টাইটেল | বার্তা\n📋 অ্যাপের তালিকা: /apps"
     );
   }
   if (msg.text && msg.text.startsWith("/cancel")) {
     await env.ICONS.delete(key(uid));
+    await clearCollected(env, uid);
     return say("❌ বাতিল করা হয়েছে। নতুন করে ZIP পাঠান।");
+  }
+
+  // ZIP মোড: অনেক ফাইল জমিয়ে ZIP বানানো
+  if (msg.text && /^\/zip\b/.test(msg.text)) {
+    await clearCollected(env, uid);
+    await putState(env, uid, { step: "collect" });
+    return say("📦 ZIP মোড চালু।\n\nএবার সব ফাইল (html, css, js, ছবি ইত্যাদি) একে একে বা একসাথে পাঠান। প্রতিটা ফাইলে 👍 দেখাবে।\n\nসব পাঠানো হলে /done লিখুন। বাতিল করতে /cancel।");
+  }
+  if (msg.text && /^\/done\b/.test(msg.text)) {
+    const cur = await getState(env, uid);
+    if (!cur || cur.step !== "collect") return say("আগে /zip লিখে ফাইল পাঠান।");
+    return finishZip(env, chatId, uid, say);
   }
 
   // রেজিস্টার হওয়া অ্যাপের তালিকা
@@ -122,6 +138,17 @@ async function onMessage(msg, env, origin) {
     const body = rest.join("|").trim() || title.trim();
     const r = await sendPush(env, m[1], rest.length ? title.trim() : "নোটিফিকেশন", body);
     return say(r.ok ? "✅ নোটিফিকেশন পাঠানো হয়েছে।" : "❌ পাঠানো যায়নি: " + r.error);
+  }
+
+  // ZIP মোডে ফাইল জমানো
+  if (msg.document) {
+    const cur = await getState(env, uid);
+    if (cur && cur.step === "collect") {
+      const n = await addCollected(env, uid, msg);
+      if (n === "limit") return say("⚠️ সর্বোচ্চ ৫০টা ফাইল নেওয়া যায়। এবার /done লিখুন।");
+      await tg(env, "setMessageReaction", { chat_id: chatId, message_id: msg.message_id, reaction: [{ type: "emoji", emoji: "👍" }] });
+      return;
+    }
   }
 
   // google-services.json (পুশের জন্য)
@@ -183,12 +210,28 @@ async function onMessage(msg, env, origin) {
     });
   }
 
+  // একসাথে পাঠানো অনেক ফাইল (অ্যালবাম): নিজে জমা করে একবারই জিজ্ঞেস করবে
+  if (msg.document && msg.media_group_id) {
+    await addCollected(env, uid, msg);
+    await new Promise((r) => setTimeout(r, 2500));
+    const all = await listCollected(env, uid);
+    const mine = all.filter((f) => f.g === msg.media_group_id);
+    // অ্যালবামের শেষ ফাইলের হ্যান্ডলারই প্রশ্ন করবে
+    if (mine.length && mine[mine.length - 1].mid === msg.message_id) {
+      return say(`📦 ${all.length}টা ফাইল পেয়েছি।\n\nআরও ফাইল থাকলে এখনই পাঠিয়ে দিন, তারপর বাটন চাপুন।`, {
+        reply_markup: { inline_keyboard: [[{ text: "✅ ZIP বানিয়ে এগিয়ে যান", callback_data: "zipgo" }]] },
+      });
+    }
+    return;
+  }
+
   // একক ফাইল (.html, .js, .css ইত্যাদি)
   if (msg.document) {
     const fname = (msg.document.file_name || "index.html").replace(/[^A-Za-z0-9._-]/g, "_");
     const name = (msg.caption || fname.replace(/\.[^.]+$/, "")).trim().slice(0, 30) || "My App";
-    await putState(env, uid, { zip: msg.document.file_id, kind: "file", fname, name: name === "index" ? "My App" : name, slug: slugOf(name === "index" ? "My App" : name), icon: "", gs: "", perms: [], step: "name" });
-    return askName(say, "ফাইল পেয়েছি", name === "index" ? "My App" : name);
+    await clearCollected(env, uid);
+    await putState(env, uid, { zip: msg.document.file_id, kind: "file", fname, name: name === "index" ? "My App" : name, slug: slugOf(name === "index" ? "My App" : name), icon: "", gs: "", perms: [], step: "name", orig: { id: msg.document.file_id, name: msg.document.file_name || fname, mid: msg.message_id } });
+    return askName(say, "ফাইল পেয়েছি", name === "index" ? "My App" : name, true);
   }
 
   return say("📦 ZIP, HTML ফাইল বা HTML কোড পাঠান।");
@@ -201,8 +244,25 @@ async function onCallback(cb, env, origin) {
   const answer = (text) => tg(env, "answerCallbackQuery", { callback_query_id: cb.id, text });
 
   if (!allowed(env, uid)) return answer("অনুমতি নেই");
+
+  if (cb.data === "zipgo") {
+    await answer("ZIP বানাচ্ছি…");
+    return finishZip(env, chatId, uid, (text, extra = {}) => tg(env, "sendMessage", { chat_id: chatId, text, ...extra }));
+  }
+
   const st = await getState(env, uid);
   if (!st) return answer("সময় শেষ, নতুন করে ZIP পাঠান");
+
+  if (cb.data === "morefiles" && st.step === "name" && st.orig) {
+    await clearCollected(env, uid);
+    await env.ICONS.put(`c:${uid}:${st.orig.mid}`, JSON.stringify({ id: st.orig.id, name: st.orig.name, mid: st.orig.mid }), { expirationTtl: 3600 });
+    await putState(env, uid, { step: "collect" });
+    await answer("ZIP মোড");
+    return tg(env, "editMessageText", {
+      chat_id: chatId, message_id: msgId,
+      text: "📦 ZIP মোড চালু। এই ফাইলটা যোগ হয়েছে।\n\nবাকি ফাইলগুলো পাঠান, শেষে /done লিখুন।",
+    });
+  }
 
   if (cb.data === "keepname" && st.step === "name") {
     st.step = "icon";
@@ -399,6 +459,112 @@ async function sendPush(env, slug, title, body) {
   } catch (e) {
     return { ok: false, error: e.message };
   }
+}
+
+// ---------- ZIP বানানো ----------
+
+const MAX_FILES = 50;
+const MAX_TOTAL = 15 * 1024 * 1024;
+
+async function addCollected(env, uid, msg) {
+  if ((await listCollected(env, uid)).length >= MAX_FILES) return "limit";
+  const name = msg.document.file_name || "file";
+  // প্রতিটা ফাইল আলাদা কী-তে, যাতে একসাথে এলে একটা আরেকটাকে মুছে না দেয়
+  await env.ICONS.put(`c:${uid}:${msg.message_id}`, JSON.stringify({ id: msg.document.file_id, name, mid: msg.message_id, g: msg.media_group_id || "" }), { expirationTtl: 3600 });
+  return "ok";
+}
+async function listCollected(env, uid) {
+  const l = await env.ICONS.list({ prefix: `c:${uid}:` });
+  const items = await Promise.all(l.keys.map(async (k) => JSON.parse((await env.ICONS.get(k.name)) || "null")));
+  return items.filter(Boolean).sort((a, b) => a.mid - b.mid);
+}
+async function clearCollected(env, uid) {
+  const l = await env.ICONS.list({ prefix: `c:${uid}:` });
+  await Promise.all(l.keys.map((k) => env.ICONS.delete(k.name)));
+}
+
+const CRC_T = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(b) {
+  let c = 0xffffffff;
+  for (let i = 0; i < b.length; i++) c = CRC_T[(c ^ b[i]) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+// কম্প্রেশন ছাড়া (store) সাধারণ ZIP ফাইল
+function makeZip(files) {
+  const enc = new TextEncoder();
+  const d = new Date();
+  const dosTime = (d.getUTCHours() << 11) | (d.getUTCMinutes() << 5) | (d.getUTCSeconds() >> 1);
+  const dosDate = ((d.getUTCFullYear() - 1980) << 9) | ((d.getUTCMonth() + 1) << 5) | d.getUTCDate();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name);
+    const crc = crc32(f.data);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+    lh.setUint16(10, dosTime, true); lh.setUint16(12, dosDate, true); lh.setUint32(14, crc, true);
+    lh.setUint32(18, f.data.length, true); lh.setUint32(22, f.data.length, true); lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), name, f.data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true);
+    ch.setUint16(12, dosTime, true); ch.setUint16(14, dosDate, true); ch.setUint32(16, crc, true);
+    ch.setUint32(20, f.data.length, true); ch.setUint32(24, f.data.length, true); ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + f.data.length;
+  }
+  const cdSize = central.reduce((n, x) => n + x.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
+}
+
+async function finishZip(env, chatId, uid, say) {
+  const items = await listCollected(env, uid);
+  if (!items.length) return say("⚠️ কোনো ফাইল পাইনি। আগে ফাইল পাঠান, তারপর /done লিখুন।");
+  await tg(env, "sendChatAction", { chat_id: chatId, action: "upload_document" });
+
+  const used = new Set();
+  const files = [];
+  let total = 0;
+  for (const it of items) {
+    const g = await (await tg(env, "getFile", { file_id: it.id })).json();
+    if (!g.ok) return say(`⚠️ "${it.name}" ফাইলটা পড়া যায়নি (২০ MB-র বড় ফাইল নেওয়া যায় না)।`);
+    const data = new Uint8Array(await (await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${g.result.file_path}`)).arrayBuffer());
+    total += data.length;
+    if (total > MAX_TOTAL) return say("⚠️ ফাইলগুলো মিলিয়ে ১৫ MB-র বেশি। কিছু ফাইল কমিয়ে আবার চেষ্টা করুন।");
+    // নামে থাকা অদ্ভুত চিহ্ন বাদ, একই নাম থাকলে সংখ্যা জুড়ে দেওয়া
+    let nm = it.name.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "") || "file";
+    const dot = nm.lastIndexOf(".");
+    const base = dot > 0 ? nm.slice(0, dot) : nm;
+    const ext = dot > 0 ? nm.slice(dot) : "";
+    for (let i = 2; used.has(nm.toLowerCase()); i++) nm = `${base}_${i}${ext}`;
+    used.add(nm.toLowerCase());
+    files.push({ name: nm, data });
+  }
+
+  const zip = makeZip(files);
+  const fd = new FormData();
+  fd.append("chat_id", String(chatId));
+  fd.append("caption", `📦 ZIP তৈরি: ${files.length}টা ফাইল`);
+  fd.append("document", zip, "app.zip");
+  const j = await (await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`, { method: "POST", body: fd })).json();
+  if (!j.ok) return say("⚠️ ZIP পাঠানো যায়নি: " + (j.description || ""));
+
+  await clearCollected(env, uid);
+  const name = "My App";
+  await putState(env, uid, { zip: j.result.document.file_id, kind: "zip", name, slug: slugOf(name), icon: "", gs: "", perms: [], step: "name" });
+  return askName(say, `ZIP তৈরি হয়েছে (${files.length}টা ফাইল)`, name);
 }
 
 async function sendCodeAsFile(env, chatId, code) {
